@@ -33,15 +33,16 @@ def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def prepare(folder):
-    """Freeze independent cases. No old results, fits or processes are used."""
-    coefficients = list(config.averaging_pilot_iota2s)
-    steps = config.averaging_pilot_steps
-    points = list(config.averaging_pilot_evaluation_steps)
+def prepare(folder, *, probe=False):
+    """Freeze fresh cases; the probe pilot shares this queue and reporting code."""
+    coefficients = list(config.probe_pilot_coefficients if probe else config.averaging_pilot_iota2s)
+    steps = config.probe_pilot_steps if probe else config.averaging_pilot_steps
+    points = list(config.probe_pilot_evaluation_steps if probe else config.averaging_pilot_evaluation_steps)
+    parameter = 'iota3' if probe else 'iota2'
     seeds, panel = list(config.pilot_run_seeds), list(config.pilot_evaluation_seeds)
     if (not coefficients or len(set(coefficients)) != len(coefficients)
             or any(not np.isfinite(c) or c <= 0 for c in coefficients)):
-        raise ValueError('Use distinct finite positive averaging coefficients.')
+        raise ValueError('Use distinct finite positive coefficients.')
     if type(steps) is not int or steps < 1 or points != sorted(set(points)):
         raise ValueError('Invalid horizon or reporting points.')
     if not points or points[0] != 0 or points[-1] != steps:
@@ -57,8 +58,9 @@ def prepare(folder):
     for seed in seeds:
         for coefficient in coefficients:
             for mode in ('AI', 'ZI'):
-                relative = Path(f'iota2_{coefficient:g}') / f'{mode}_{seed}'
-                with settings(iota2=coefficient, modes=(mode,), outer_seeds=[seed],
+                relative = Path(f'probe_{coefficient:g}' if probe else f'iota2_{coefficient:g}') / f'{mode}_{seed}'
+                value = coefficient / np.sqrt(config.dimension) if probe else coefficient
+                with settings(**{parameter: value}, modes=(mode,), outer_seeds=[seed],
                               evaluation_seeds=panel, sqp_steps=steps,
                               evaluation_steps=points, experiment_name=str(relative)):
                     child = df_runner.prepare(folder / relative)
@@ -67,22 +69,30 @@ def prepare(folder):
                 df_runner.save_json(child / 'budget.json', budget)
                 df_runner.save_json(child / 'status.json', {'state': 'prepared', 'pid': None, 'k': 0})
                 cases.append({'folder': str(relative), 'coefficient': coefficient,
-                    'mode': mode, 'outer_seed': seed, 'settings_sha256': digest(child / 'settings.json'),
+                    'mode': mode, 'outer_seed': seed,
+                    'iota3': float(value) if probe else config.iota3,
+                    'settings_sha256': digest(child / 'settings.json'),
                     'budget': budget, 'command': [sys.executable, '-u', '-m', 'experiments.run',
                                                 '--resume', str(child)]})
     total = {k: sum(c['budget'][k] for c in cases) for k in cases[0]['budget']}
     df_runner.save_json(folder / 'protocol.json', {
         'steps': steps, 'coefficients': coefficients, 'seeds': seeds,
         'evaluation_seeds': panel, 'evaluation_steps': points, 'cases': cases, 'budget': total,
-        'iota1': config.iota1, 'iota3': config.iota3,
+        'iota1': config.iota1, 'iota2': config.iota2,
+        ('baseline_iota3' if probe else 'iota3'): config.iota3,
+        'varied_parameter': parameter,
+        'coefficient_definition': ('b_k = coefficient / (sqrt(dimension) * (k+1)**p3)'
+                                   if probe else 'beta_k = coefficient / (k+1)**p2'),
         'p1': config.p1, 'p2': config.p2, 'p3': config.p3,
         'all_fresh': True, 'inherited_fits': 0, 'test_data_accessed': False,
         'initial_state': df_runner.initialize(),
         'source_sha256': df_runner.fingerprints(), 'runtime': df_runner.runtime(),
         'preparation_sha256': digest(Path(__file__)),
-        'note': 'Literal beta schedule; no clipping or special initial update. '
-                'Inspect paired MSE, SE and feasibility; failed runs remain visible. '
-                'An endpoint winner triggers review of an additional decade, not an automatic launch.'})
+        'note': ('Probe multiplier only; keep Rademacher coordinates and sqrt(dimension) scaling. '
+                 'No probe or iterate projection. ' if probe else
+                 'Literal beta schedule; no clipping or special initial update. ')
+                + 'Inspect paired MSE, SE and feasibility; failed runs remain visible. '
+                  'An endpoint winner triggers review of an additional decade, not an automatic launch.'})
     df_runner.save_json(folder / 'budget.json', total)
     df_runner.save_json(folder / 'status.json', {'state': 'prepared', 'pid': None})
     return folder

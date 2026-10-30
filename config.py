@@ -146,3 +146,12 @@ averaging_pilot_steps = 10_000
 averaging_pilot_evaluation_steps = [
     0, 100, 500, 1000, 2000, 3500, 5000, 6500, 8000, 10000,
 ]
+
+
+# DF-SSQP probe pilot: b_k = coefficient / (sqrt(dimension) * (k+1)**p3).
+# Each candidate is fresh; keep iota1=10, iota2=1 and the +/-1 distribution.
+probe_pilot_coefficients = (0.01, 0.1, 1.0, 10.0)
+probe_pilot_steps = 10_000
+probe_pilot_evaluation_steps = [
+    0, 100, 500, 1000, 2000, 3500, 5000, 6500, 8000, 10000,
+]
