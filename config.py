@@ -137,3 +137,12 @@ additional_pilot_zo_coefficients = (10.0,)
 additional_pilot_mistp_alphas = (0.001,)
 additional_pilot_mistp_evaluation_steps = [0, 100, 500, 1000, 2000, 3333, 3500, 5000]
 additional_pilot_experiment_name = "step_scale_additional_pilot"
+
+
+# DF-SSQP averaging pilot: all candidates start fresh, including iota2=1.
+# Step coefficient, probe, exponents and inner training remain unchanged.
+averaging_pilot_iota2s = (0.01, 0.1, 1.0, 10.0)
+averaging_pilot_steps = 10_000
+averaging_pilot_evaluation_steps = [
+    0, 100, 500, 1000, 2000, 3500, 5000, 6500, 8000, 10000,
+]
