@@ -33,13 +33,24 @@ def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def prepare(folder, *, probe=False):
-    """Freeze fresh cases; the probe pilot shares this queue and reporting code."""
-    coefficients = list(config.probe_pilot_coefficients if probe else config.averaging_pilot_iota2s)
-    steps = config.probe_pilot_steps if probe else config.averaging_pilot_steps
-    points = list(config.probe_pilot_evaluation_steps if probe else config.averaging_pilot_evaluation_steps)
+def prepare(folder, *, probe=False, main=False):
+    """Freeze fresh cases, sharing native execution for pilots and fixed-probe main."""
+    if main:
+        if not probe:
+            raise ValueError('The main option is for the fixed-probe experiment.')
+        coefficients = [config.probe_main_coefficient]
+        steps, points = config.probe_main_steps, list(config.probe_main_evaluation_steps)
+        seeds, panel = list(config.outer_seeds), list(config.evaluation_seeds)
+        if set(seeds) & set(config.pilot_run_seeds) or set(panel) & set(config.pilot_evaluation_seeds):
+            raise ValueError('Main and pilot seed panels must be separate.')
+    else:
+        coefficients = list(config.probe_pilot_coefficients if probe else config.averaging_pilot_iota2s)
+        steps = config.probe_pilot_steps if probe else config.averaging_pilot_steps
+        points = list(config.probe_pilot_evaluation_steps if probe else config.averaging_pilot_evaluation_steps)
+        seeds, panel = list(config.pilot_run_seeds), list(config.pilot_evaluation_seeds)
+        if set(seeds) & set(config.outer_seeds) or set(panel) & set(config.evaluation_seeds):
+            raise ValueError('Pilot and main seed panels must be separate.')
     parameter = 'iota3' if probe else 'iota2'
-    seeds, panel = list(config.pilot_run_seeds), list(config.pilot_evaluation_seeds)
     if (not coefficients or len(set(coefficients)) != len(coefficients)
             or any(not np.isfinite(c) or c <= 0 for c in coefficients)):
         raise ValueError('Use distinct finite positive coefficients.')
@@ -49,8 +60,6 @@ def prepare(folder, *, probe=False):
         raise ValueError('Reporting points must start at0 and end at the horizon.')
     if any(type(k) is not int or not 0 <= k <= steps for k in points):
         raise ValueError('Invalid reporting checkpoint.')
-    if set(seeds) & set(config.outer_seeds) or set(panel) & set(config.evaluation_seeds):
-        raise ValueError('Pilot and main seed panels must be separate.')
     folder = Path(folder).resolve()
     folder.mkdir(parents=True, exist_ok=False)
     cases = []
@@ -76,6 +85,8 @@ def prepare(folder, *, probe=False):
                                                 '--resume', str(child)]})
     total = {k: sum(c['budget'][k] for c in cases) for k in cases[0]['budget']}
     df_runner.save_json(folder / 'protocol.json', {
+        'study': 'probe_main' if main else 'probe_pilot' if probe else 'averaging_pilot',
+        'coefficients_fixed': main,
         'steps': steps, 'coefficients': coefficients, 'seeds': seeds,
         'evaluation_seeds': panel, 'evaluation_steps': points, 'cases': cases, 'budget': total,
         'iota1': config.iota1, 'iota2': config.iota2,
@@ -143,10 +154,13 @@ def report(folder):
             candidates.append({'coefficient': coefficient, 'complete': complete,
                 'failed_runs': sum(c['state'] == 'failed' for c in cases), 'final': final})
         valid = [c for c in candidates if c['complete']]
-        best = min(valid, key=lambda c: c['final']['mean_mse'])['coefficient'] if finished and valid else None
+        best = (min(valid, key=lambda c: c['final']['mean_mse'])['coefficient']
+                if finished and valid and not protocol.get('coefficients_fixed', False) else None)
         selection['methods'][mode] = {'candidates': candidates,
             'lowest_mse_complete_coefficient': best,
-            'note': 'Provisional MSE screening only; inspect feasibility and paired uncertainty before adoption.'}
+            'note': ('Fixed coefficient: report results without further selection.'
+                     if protocol.get('coefficients_fixed', False) else
+                     'Provisional MSE screening only; inspect feasibility and paired uncertainty before adoption.')}
     df_runner.save_json(folder / 'selection.json', selection)
     return {'rows': rows, 'cases': states, 'selection': selection}
 

@@ -155,3 +155,11 @@ probe_pilot_steps = 10_000
 probe_pilot_evaluation_steps = [
     0, 100, 500, 1000, 2000, 3500, 5000, 6500, 8000, 10000,
 ]
+
+
+# Fixed-probe main: BOTH modes use b_k=0.1/(sqrt(48)*(k+1)**0.25).
+# Fresh trajectories; original main seeds/panels and 29 reporting checkpoints.
+probe_main_coefficient = 0.1
+probe_main_steps = 10_000
+probe_main_evaluation_steps = [0, 1, 2, 5, 10, 20, 50, 100, 200, 500, *range(1000, 10001, 500)]
+probe_main_reference = "runs/main_comparison_10000_20261026"
