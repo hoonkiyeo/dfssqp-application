@@ -24,12 +24,12 @@ def step(state, outer_seed, eta, mu, loss):
     One iteration -> (next_state, trace).
     """
 
-    k, w = state["k"], state["w"]
+    k, w = state["k"], state["w"] # Read the current iteration and direction.
 
     # DF-SSQP seed map: separate direction and training streams.
     streams = np.random.SeedSequence(
         [outer_seed, k, 20260910]
-    ).spawn(2)
+    ).spawn(2) # Generate two streams for the outer and inner training.
     rng = np.random.default_rng(streams[0])
     seed = int(
         np.random.default_rng(streams[1]).integers(
@@ -48,7 +48,7 @@ def step(state, outer_seed, eta, mu, loss):
     L_current = float(loss(w, seed))
     L_probe = float(loss(w_probe, seed))
 
-    # Step3. Estimate the Riemannian gradient.
+    # Step3. Estimate the gradient.
     g_hat = ((L_probe - L_current) / mu) * u
 
     # Step4. Take the gradient step and retract (project) onto the unit sphere.

@@ -41,7 +41,7 @@ def evaluate(w, seed, training, validation, *, details=False):
     if config.training_steps < 1 or not 1 <= config.batch_size <= len(training["y"]):
         raise ValueError("Use positive training steps and a batch size within training rows.")
 
-    # 1. Compute the scalar index; fit all scaling statistics on TRAINING only.
+    # 1. Compute the scalar index; fit all scaling statistics on training only.
     train_values = (training["z"] @ w, training["u"], training["y"])
     valid_values = (validation["z"] @ w, validation["u"], validation["y"])
     stats, train_tensors, valid_tensors = {}, [], []
@@ -75,7 +75,7 @@ def evaluate(w, seed, training, validation, *, details=False):
             initial_mse = stats["response_scale"]**2 * float(((model(tx, tu) - ty)**2).mean())
     batches = [] if details else None
 
-    # 3. Fit beta and theta jointly for K Adam steps, including each short final batch.
+    # 3. Fit beta and theta jointly for K Adam steps.
     order = torch.empty(0, dtype=torch.int64, device="cpu")
     offset = 0
     with torch.enable_grad():

@@ -31,10 +31,10 @@ def step(state, outer_seed, alpha, loss):
         raise ValueError("alpha must be finite and positive.")
 
     # 1. Draw a unit direction and training seed; use the DF/ZO indexed streams.
-    streams = np.random.SeedSequence([outer_seed, k, 20260910]).spawn(2)
-    u = np.random.default_rng(streams[0]).normal(size=len(w))
-    s = u / np.linalg.norm(u)
-    seed = int(np.random.default_rng(streams[1]).integers(2**32, np.iinfo(np.int64).max))
+    streams = np.random.SeedSequence([outer_seed, k, 20260910]).spawn(2) # Generate two streams for the outer and inner training.
+    u = np.random.default_rng(streams[0]).normal(size=len(w)) # Draw a unit direction.
+    s = u / np.linalg.norm(u) # Normalize the direction.
+    seed = int(np.random.default_rng(streams[1]).integers(2**32, np.iinfo(np.int64).max)) # Generate a random seed for the inner training.
 
     # 2. Evaluate current, positive and negative candidates with the same seed.
     w_plus, w_minus = w + alpha * s, w - alpha * s
@@ -49,12 +49,12 @@ def step(state, outer_seed, alpha, loss):
     chosen = (w, w_plus, w_minus)[selected]
 
     # 4. Project the selected point; the next iteration uses this normalized w.
-    norm = np.linalg.norm(chosen)
+    norm = np.linalg.norm(chosen) # Normalize the selected candidate
     if not np.isfinite(norm) or norm == 0:
         raise FloatingPointError("Cannot normalize the selected candidate.")
     next_state = {"k": k + 1, "w": chosen / norm}
     trace = {"k": k, "alpha": alpha, "s": s, "seed": seed,
              "w_plus": w_plus, "w_minus": w_minus,
              "L_current": L_current, "L_plus": L_plus, "L_minus": L_minus,
-             "selected": ("current", "+", "-")[selected]}
+             "selected": ("current", "+", "-")[selected]} # Keep track of the selected candidate.
     return next_state, trace
