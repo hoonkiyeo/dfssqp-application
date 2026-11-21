@@ -163,3 +163,12 @@ probe_main_coefficient = 0.1
 probe_main_steps = 10_000
 probe_main_evaluation_steps = [0, 1, 2, 5, 10, 20, 50, 100, 200, 500, *range(1000, 10001, 500)]
 probe_main_reference = "runs/main_comparison_10000_20261026"
+
+
+# Second-order DF-SSQP: tune only the step coefficient, using the existing pilot
+# run/evaluation seeds and selected common probe coefficient (0.1/sqrt(48)).
+second_order_pilot_iota1s = (0.1, 1.0, 10.0)
+second_order_pilot_steps = 5_000
+second_order_pilot_evaluation_steps = [
+    0, 1, 2, 5, 10, 20, 50, 100, 200, 500, 1000, 2000, 3500, 5000,
+]
