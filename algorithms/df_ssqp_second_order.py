@@ -29,7 +29,8 @@ def initialize():
 
 
 @np.errstate(over="raise", invalid="raise", divide="raise", under="ignore")
-def step(state, outer_seed, mode, loss, *, inference_only=False):
+def step(state, outer_seed, mode, loss, *, inference_only=False,
+         hessian_lower=HESSIAN_LOWER, hessian_upper=HESSIAN_UPPER):
     """One iteration, using four fresh fits. Return (next_state, trace).
 
     inference_only=True evaluates the final w with no further state update.
@@ -37,6 +38,8 @@ def step(state, outer_seed, mode, loss, *, inference_only=False):
     """
     k, w, lam = state["k"], state["w"], state["lam"]
     n = len(w)
+    if not (0 < hessian_lower <= hessian_upper < np.inf):
+        raise ValueError("Require finite positive ordered Hessian bounds.")
     if mode not in ("AI", "ZI") or config.psi != 0 or not 0 < config.p1 < 1:
         raise ValueError("Use AI or ZI with the agreed psi=0 and p1<1 inference rule.")
     if not isinstance(k, (int, np.integer)) or k < 0:
@@ -113,7 +116,7 @@ def step(state, outer_seed, mode, loss, *, inference_only=False):
         basis = Vt.T  # First column: normal; remaining columns: null space of G.
 
     # Hessian safeguard: positive curvature in that null space, with bounded norm.
-    B, hessian_checks = _safeguard_hessian(B_bar, basis)
+    B, hessian_checks = _safeguard_hessian(B_bar, basis, hessian_lower, hessian_upper)
 
     # 8. Solve the 49 x 49 SQP system using the safeguarded Hessian.
     K = np.block([[B, G.T], [G, np.zeros((1, 1))]])
@@ -202,25 +205,25 @@ def step(state, outer_seed, mode, loss, *, inference_only=False):
     return next_state, trace
 
 
-def _safeguard_hessian(B_bar, basis):
+def _safeguard_hessian(B_bar, basis, lower=HESSIAN_LOWER, upper=HESSIAN_UPPER):
     """Floor the reduced Hessian's eigenvalues; retain normal/cross curvature."""
     # Express B in the orthonormal coordinates [normal, null space].
     C = basis.T @ B_bar @ basis
     C = (C + C.T) / 2
     raw_norm = float(np.max(np.abs(np.linalg.eigvalsh(C))))
     eigenvalues, V = np.linalg.eigh(C[1:, 1:])
-    floored = np.maximum(eigenvalues, HESSIAN_LOWER)
-    count = int(np.count_nonzero(eigenvalues < HESSIAN_LOWER))
+    floored = np.maximum(eigenvalues, lower)
+    count = int(np.count_nonzero(eigenvalues < lower))
     if count:
         C[1:, 1:] = (V * floored) @ V.T
 
     # If necessary, shrink toward lower * P_null, keeping the curvature floor.
     norm = float(np.max(np.abs(np.linalg.eigvalsh(C)))) if count else raw_norm
-    capped = norm > HESSIAN_UPPER
+    capped = norm > upper
     if capped:
-        t = (HESSIAN_UPPER - HESSIAN_LOWER) / (norm - HESSIAN_LOWER)
+        t = (upper - lower) / (norm - lower)
         C *= t
-        C[1:, 1:] += (1 - t) * HESSIAN_LOWER * np.eye(len(C) - 1)
+        C[1:, 1:] += (1 - t) * lower * np.eye(len(C) - 1)
 
     if count or capped:
         B = basis @ C @ basis.T
@@ -230,10 +233,11 @@ def _safeguard_hessian(B_bar, basis):
     Z = basis[:, 1:]
     safe_eigenvalues = np.linalg.eigvalsh(Z.T @ B @ Z)
     safe_norm = float(np.max(np.abs(np.linalg.eigvalsh(B))))
-    tol = _gamma(8 * len(C)) * HESSIAN_UPPER
-    if safe_eigenvalues[0] < HESSIAN_LOWER - tol or safe_norm > HESSIAN_UPPER + tol:
+    tol = _gamma(8 * len(C)) * upper
+    if safe_eigenvalues[0] < lower - tol or safe_norm > upper + tol:
         raise FloatingPointError("Hessian safeguard failed its bounds.")
-    return B, {"raw_min": float(eigenvalues[0]), "raw_max": float(eigenvalues[-1]),
+    return B, {"lower_bound": lower, "upper_bound": upper,
+               "raw_min": float(eigenvalues[0]), "raw_max": float(eigenvalues[-1]),
                "raw_norm": raw_norm, "floored_count": count, "norm_capped": capped,
                "active": bool(count or capped), "safe_min": float(safe_eigenvalues[0]),
                "safe_max": float(safe_eigenvalues[-1]), "safe_norm": safe_norm,

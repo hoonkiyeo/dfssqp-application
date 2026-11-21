@@ -172,3 +172,8 @@ second_order_pilot_steps = 5_000
 second_order_pilot_evaluation_steps = [
     0, 1, 2, 5, 10, 20, 50, 100, 200, 500, 1000, 2000, 3500, 5000,
 ]
+
+# Short, fresh Hessian safeguard diagnostic; vary only the reduced eigenvalue floor.
+second_order_hessian_lowers = (0.001, 0.01, 0.1, 1.0)
+second_order_hessian_steps = 200
+second_order_hessian_evaluation_steps = [0, 1, 2, 5, 10, 20, 50, 100, 200]

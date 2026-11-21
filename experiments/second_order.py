@@ -39,8 +39,10 @@ def fingerprints():
     return {p: hashlib.sha256((ROOT / p).read_bytes()).hexdigest() for p in paths}
 
 
-def bounds():
-    return {'lower': algorithm.HESSIAN_LOWER, 'upper': algorithm.HESSIAN_UPPER}
+def bounds(lower=algorithm.HESSIAN_LOWER, upper=algorithm.HESSIAN_UPPER):
+    if not 0 < lower <= upper < np.inf:
+        raise ValueError('Require finite positive ordered Hessian bounds.')
+    return {'lower': float(lower), 'upper': float(upper)}
 
 
 def validate_settings():
@@ -62,10 +64,11 @@ def budget():
     return {**costs, 'total_fits': sum(costs.values())}
 
 
-def prepare(folder):
+def prepare(folder, *, hessian_lower=algorithm.HESSIAN_LOWER, hessian_upper=algorithm.HESSIAN_UPPER):
     """Freeze one fresh case. No model fits or optimizer calls occur here."""
     validate_settings()
     run.check_data_settings()
+    hessian_bounds = bounds(hessian_lower, hessian_upper)
     folder = Path(folder).resolve()
     hashes = fingerprints()
     revision = subprocess.run(['git', 'rev-parse', 'HEAD'], cwd=ROOT,
@@ -74,7 +77,7 @@ def prepare(folder):
     run.sync_directory(folder.parent)
     run.save_json(folder / 'settings.json', {
         'algorithm': 'second_order', 'config': public_config(), 'sha256': hashes,
-        'runtime': run.runtime(), 'git_commit': revision, 'hessian_bounds': bounds(),
+        'runtime': run.runtime(), 'git_commit': revision, 'hessian_bounds': hessian_bounds,
         'created_utc': datetime.now(timezone.utc).isoformat(), 'second_probe': 'b_tilde=b',
     })
     run.save_json(folder / 'budget.json', budget())
@@ -85,9 +88,11 @@ def prepare(folder):
 def check_case(folder):
     saved = read(folder / 'settings.json')
     if (saved['algorithm'] != 'second_order' or saved['sha256'] != fingerprints()
-            or saved['runtime'] != run.runtime() or saved['hessian_bounds'] != bounds()
+            or saved['runtime'] != run.runtime()
             or saved['second_probe'] != 'b_tilde=b'):
         raise ValueError('Code, data, safeguard or runtime differs from the frozen case.')
+    if saved['hessian_bounds'] != bounds(**saved['hessian_bounds']):
+        raise ValueError('Invalid frozen Hessian bounds.')
     with settings(**saved['config']):
         validate_settings()
         run.check_data_settings()
@@ -101,20 +106,23 @@ def record_for(state, metrics):
     return {'state': {key: state[key] for key in ('k', 'w', 'lam')}, 'metrics': metrics}
 
 
-def commit_step(folder, state, record, history):
+def commit_step(folder, state, record, history, settings_sha256):
     """The durable checkpoint precedes the small journal record by at most one step."""
-    run.save_json(folder / 'checkpoint.json', {'state': state, 'record': record})
+    run.save_json(folder / 'checkpoint.json', {'state': state, 'record': record,
+              'settings_sha256': settings_sha256})
     run.append(folder / 'history.jsonl', record)
     history.append(record)
 
 
-def restore(folder):
+def restore(folder, settings_sha256):
     history = run.read_journal(folder / 'history.jsonl')
     path = folder / 'checkpoint.json'
     if [r['state']['k'] for r in history] != list(range(len(history))):
         raise ValueError('Non-contiguous iteration journal.')
     if path.exists():
         saved = read(path)
+        if saved['settings_sha256'] != settings_sha256:
+            raise ValueError('Frozen settings changed after the checkpoint was created.')
         state, record = saved['state'], saved['record']
         k = state['k']
         if (record['state'] != {key: state[key] for key in ('k', 'w', 'lam')}
@@ -133,7 +141,7 @@ def restore(folder):
             raise ValueError('Missing state checkpoint for existing history.')
         state = algorithm.initialize()
         record = record_for(state, {'k': 0, 'feasibility': abs(float(state['w'] @ state['w']) - 1)})
-        commit_step(folder, state, record, history)
+        commit_step(folder, state, record, history, settings_sha256)
     return state, history
 
 
@@ -209,10 +217,10 @@ def execute(folder, stop_after=None):
             raise RuntimeError('This experiment already has a running process.') from None
         saved = check_case(folder)
         with settings(**saved['config']):
-            _execute(folder, stop_after)
+            _execute(folder, stop_after, saved['hessian_bounds'])
 
 
-def _execute(folder, stop_after):
+def _execute(folder, stop_after, hessian_bounds):
     mode, outer_seed = config.modes[0], config.outer_seeds[0]
     target = folder / f'{mode}_{outer_seed}'
     target.mkdir(exist_ok=True)
@@ -226,6 +234,7 @@ def _execute(folder, stop_after):
     stopping = False
     steps_this_session = 0
     status = {'pid': os.getpid(), 'mode': mode, 'outer_seed': outer_seed, 'k': 0}
+    settings_sha256 = hashlib.sha256((folder / 'settings.json').read_bytes()).hexdigest()
 
     def request_pause(signum, frame):
         nonlocal stopping
@@ -240,7 +249,7 @@ def _execute(folder, stop_after):
 
     handlers = {s: signal.signal(s, request_pause) for s in (signal.SIGINT, signal.SIGTERM)}
     try:
-        state, history = restore(target)
+        state, history = restore(target, settings_sha256)
         status['k'] = state['k']
         publish('running')
         while True:
@@ -265,7 +274,9 @@ def _execute(folder, stop_after):
             def loss(w, seed):
                 return fit(f'{role}:{k}:{next(sides)}', w, seed)
 
-            next_state, trace = algorithm.step(state, outer_seed, mode, loss, inference_only=final)
+            next_state, trace = algorithm.step(
+                state, outer_seed, mode, loss, inference_only=final,
+                hessian_lower=hessian_bounds['lower'], hessian_upper=hessian_bounds['upper'])
             if k in config.evaluation_steps:
                 snapshot(target, trace)
             if final:
@@ -276,7 +287,7 @@ def _execute(folder, stop_after):
                 publish('completed')
                 return
             state = next_state
-            commit_step(target, state, record_for(state, metrics_for(state, trace)), history)
+            commit_step(target, state, record_for(state, metrics_for(state, trace)), history, settings_sha256)
             steps_this_session += 1
             status['k'] = state['k']
             publish('running')
