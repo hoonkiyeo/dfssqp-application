@@ -41,10 +41,14 @@ def prepared_context(monkeypatch, tmp_path):
     return tmp_path
 
 
-def test_prepare_frozen_18_cases_exact_budget_and_no_launch(prepared_context):
+@pytest.mark.parametrize('explicit_floor', [None, 1.0])
+def test_prepare_frozen_18_cases_exact_budget_and_no_launch(prepared_context, explicit_floor):
     before = public_config()
-    folder = pilot.prepare(prepared_context / 'pilot')
+    floor = .001 if explicit_floor is None else explicit_floor
+    options = {} if explicit_floor is None else {'hessian_lower': explicit_floor}
+    folder = pilot.prepare(prepared_context / 'pilot', **options)
     protocol = pilot.validate(folder, fresh=True)
+    assert protocol['hessian_lower'] == floor and protocol['hessian_upper'] == 1000.
     assert public_config() == before
     assert protocol['coefficients'] == [.1, 1, 10]
     assert protocol['steps'] == 5000
@@ -80,7 +84,7 @@ def test_prepare_frozen_18_cases_exact_budget_and_no_launch(prepared_context):
         assert child_config['evaluation_seeds'] == protocol['evaluation_seeds']
         assert child_config['evaluation_steps'] == protocol['evaluation_steps']
         assert saved['algorithm'] == 'second_order' and saved['second_probe'] == 'b_tilde=b'
-        assert saved['hessian_bounds'] == {'lower': .001, 'upper': 1000.0}
+        assert saved['hessian_bounds'] == {'lower': floor, 'upper': 1000.0}
         assert case['command'] == [sys.executable, '-u', '-m', 'experiments.second_order', '--resume', str(child)]
         assert case['budget'] == {'optimization_fits': 20000, 'evaluation_fits': 280,
                                   'inference_fits': 4, 'total_fits': 20284}
@@ -91,6 +95,36 @@ def test_prepare_frozen_18_cases_exact_budget_and_no_launch(prepared_context):
     assert public_config() == before
     with pytest.raises(FileExistsError):
         pilot.prepare(folder)
+
+
+@pytest.mark.parametrize('floor', [0., -1., np.nan, np.inf, 1001.])
+def test_invalid_hessian_floor_rejected_before_preparation(prepared_context, floor):
+    folder = prepared_context / 'invalid'
+    with pytest.raises(ValueError, match='Hessian bounds'):
+        pilot.prepare(folder, hessian_lower=floor)
+    assert not folder.exists()
+
+
+def test_hessian_floor_cannot_override_frozen_launch(prepared_context, monkeypatch):
+    monkeypatch.setattr(sys, 'argv', ['second_order_pilot', '--launch', str(prepared_context),
+                                    '--hessian-lower', '1'])
+    with pytest.raises(SystemExit) as err:
+        pilot.main()
+    assert err.value.code == 2
+
+
+def test_floor_one_parent_and_child_cannot_disagree(prepared_context):
+    folder = pilot.prepare(prepared_context / 'floor_one', hessian_lower=1.)
+    protocol = pilot.read(folder / 'protocol.json')
+    case = protocol['cases'][0]
+    path = folder / case['folder'] / 'settings.json'
+    saved = pilot.read(path)
+    saved['hessian_bounds']['lower'] = .001
+    run.save_json(path, saved)
+    case['settings_sha256'] = pilot.digest(path)
+    run.save_json(folder / 'protocol.json', protocol)
+    with pytest.raises(ValueError, match='Frozen child settings'):
+        pilot.validate(folder)
 
 
 @pytest.mark.parametrize('tamper', ['grid', 'command', 'budget', 'settings', 'algorithm',
@@ -136,14 +170,14 @@ def test_no_global_config_side_effect_on_partial_preparation_error(prepared_cont
     native_prepare = second_order.prepare
     calls = 0
 
-    def fail_on_second(folder):
+    def fail_on_second(folder, **kwargs):
         nonlocal calls
         calls += 1
         if calls == 2:
             config.iota1 = 999
             config.outer_seeds.append(999)
             raise RuntimeError('simulated preparation failure')
-        return native_prepare(folder)
+        return native_prepare(folder, **kwargs)
 
     monkeypatch.setattr(second_order, 'prepare', fail_on_second)
     target = prepared_context / 'partial'

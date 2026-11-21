@@ -2,6 +2,7 @@
 
 Preparation never evaluates a loss or starts an optimizer worker:
     python -m experiments.second_order_pilot --output runs/<pilot>
+    python -m experiments.second_order_pilot --output runs/<floor1_pilot> --hessian-lower 1
     python -m experiments.second_order_pilot --validate runs/<pilot>
 
 Only an explicit launch/work command begins the frozen experiment:
@@ -93,7 +94,7 @@ def _command(child):
     return [sys.executable, '-u', '-m', 'experiments.second_order', '--resume', str(child)]
 
 
-def prepare(folder):
+def prepare(folder, *, hessian_lower=algorithm.HESSIAN_LOWER):
     """Freeze one native child per coefficient, mode and seed, with zero fits."""
     base = _json_config(public_config())
     coefficients = list(config.second_order_pilot_iota1s)
@@ -101,6 +102,7 @@ def prepare(folder):
     points = list(config.second_order_pilot_evaluation_steps)
     seeds, panel = list(config.pilot_run_seeds), list(config.pilot_evaluation_seeds)
     _validate_design(coefficients, steps, points, seeds, panel, base)
+    hessian_bounds = second_order.bounds(hessian_lower, algorithm.HESSIAN_UPPER)
     run.check_data_settings()
     native_hashes = second_order.fingerprints()
     source_hashes = fingerprints()
@@ -120,7 +122,8 @@ def prepare(folder):
                     relative = _case_folder(coefficient, mode, seed)
                     child_config = _case_config(base, coefficient, mode, seed, steps, points, panel)
                     with settings(**child_config):
-                        child = second_order.prepare(folder / relative)
+                        child = second_order.prepare(folder / relative,
+                            hessian_lower=hessian_bounds['lower'], hessian_upper=hessian_bounds['upper'])
                     if (read(child / 'budget.json') != expected_budget
                             or read(child / 'status.json') != {'state': 'prepared', 'pid': None, 'k': 0}):
                         raise ValueError(f'Native preparation did not produce the expected fresh case: {child}')
@@ -135,7 +138,7 @@ def prepare(folder):
             'seeds': seeds, 'evaluation_seeds': panel, 'evaluation_steps': points,
             'config': base, 'cases': cases, 'budget': totals,
             'iota2': base['iota2'], 'iota3': base['probe_main_coefficient'] / np.sqrt(base['dimension']),
-            'hessian_lower': algorithm.HESSIAN_LOWER, 'hessian_upper': algorithm.HESSIAN_UPPER,
+            'hessian_lower': hessian_bounds['lower'], 'hessian_upper': hessian_bounds['upper'],
             'initial_state': algorithm.initialize(), 'all_fresh': True, 'inherited_fits': 0,
             'test_data_accessed': False, 'git_commit': revision, 'git_dirty': dirty,
             'runtime': run.runtime(), 'runner_sha256': native_hashes, 'source_sha256': source_hashes,
@@ -177,13 +180,14 @@ def validate(folder, *, fresh=False, current_inputs=True):
             or protocol['iota3'] != base['probe_main_coefficient'] / np.sqrt(base['dimension'])):
         raise ValueError('The frozen design does not match its configuration.')
     expected_bounds = {'lower': protocol['hessian_lower'], 'upper': protocol['hessian_upper']}
-    if expected_bounds != {'lower': 1e-3, 'upper': 1e3}:
-        raise ValueError('The pilot must preserve the agreed Hessian safeguard.')
+    if (expected_bounds != second_order.bounds(**expected_bounds)
+            or expected_bounds['upper'] != algorithm.HESSIAN_UPPER):
+        raise ValueError('Invalid frozen Hessian bounds.')
     if current_inputs:
         with settings(**base):
             initial_state = _json_config(algorithm.initialize())
-        if protocol['initial_state'] != initial_state or expected_bounds != second_order.bounds():
-            raise ValueError('Frozen initialization or Hessian safeguard changed.')
+        if protocol['initial_state'] != initial_state:
+            raise ValueError('Frozen initialization changed.')
     expected = {(c, m, s) for c in coefficients for m in MODES for s in seeds}
     cases = protocol['cases']
     if len(cases) != len(expected) or {(c['coefficient'], c['mode'], c['outer_seed']) for c in cases} != expected:
@@ -270,11 +274,16 @@ def main():
     for action in ('output', 'validate', 'launch', 'work', 'report', 'pause', 'status'):
         group.add_argument('--' + action, type=Path)
     parser.add_argument('--workers', type=int, default=4)
+    parser.add_argument('--hessian-lower', type=float, default=None,
+                        help='Fixed reduced Hessian floor when preparing a new pilot.')
     args = parser.parse_args()
     if args.workers < 1:
         parser.error('--workers must be positive.')
+    if args.hessian_lower is not None and not args.output:
+        parser.error('--hessian-lower is only allowed for a new --output; resume uses frozen settings.')
     if args.output:
-        print(prepare(args.output))
+        lower = algorithm.HESSIAN_LOWER if args.hessian_lower is None else args.hessian_lower
+        print(prepare(args.output, hessian_lower=lower))
     elif args.validate:
         protocol = validate(args.validate)
         print(json.dumps({'cases': len(protocol['cases']), 'budget': protocol['budget']}, indent=2))
